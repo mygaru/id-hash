@@ -28,6 +28,8 @@ func main() {
 	iniflags.Parse()
 	logAllFlags()
 
+	pim.Init()
+
 	runServer(requestHandler)
 }
 

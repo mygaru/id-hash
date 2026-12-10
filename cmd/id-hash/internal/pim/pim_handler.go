@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log"
+	"math/rand/v2"
+	"time"
+
+	"github.com/mygaru/id-check/pkg/mtls/client"
 	"github.com/mygaru/id-hash/cmd/id-hash/internal/core"
 	"github.com/valyala/fasthttp"
-	"log"
-	"time"
 )
 
 // EXAMPLE IMPLEMENTATION
@@ -15,7 +18,33 @@ import (
 var (
 	uidMapAddr = flag.String("uidMapAddr", "http://localhost:8022", "Uidmap Address")
 	pimTimeout = flag.Duration("pimTimeout", 5*time.Minute, "Timeout for sending PIM batch to uidmap")
+	// ignore in your implementation. needed for testing case where ID HASH returns 202
+	experimentalReturnAccepted = flag.Bool("experimentalReturnAccepted", false, "If true, randomly return 202 Accepted instead of 204 No Content for ~50% of successful PIM requests")
+
+	mtlsEnabled          = flag.Bool("mtlsEnabled", false, "If true, use an mTLS client to send requests to uidmap")
+	uidMapMtlsServerName = flag.String("uidMapMtlsServerName", "", "Expected uidmap server certificate name for mTLS. Set only when the server's certificate CN/SANs do not match uidMapAddr host")
 )
+
+// uidMapClient sends requests to uidmap. Plain fasthttp client by default,
+// replaced by an mTLS client in Init when -mtlsEnabled is set.
+var uidMapClient = &fasthttp.Client{}
+
+// Init must be called after flags are parsed and before serving requests.
+func Init() {
+	if !*mtlsEnabled {
+		return
+	}
+
+	client.Init()
+
+	c, err := client.NewClient(*uidMapMtlsServerName)
+	if err != nil {
+		log.Fatalf("Error creating mTLS client for uidmap: %v", err)
+	}
+	uidMapClient = c
+
+	log.Printf("mTLS enabled for uidmap requests to %s", *uidMapAddr)
+}
 
 func HandlerProcessMsisdnRequest(ctx *fasthttp.RequestCtx) {
 	if !ctx.IsPost() {
@@ -82,13 +111,18 @@ func HandlerProcessMsisdnRequest(ctx *fasthttp.RequestCtx) {
 	defer fasthttp.ReleaseResponse(resp)
 
 	// 7. Process UID Mapper response
-	if err := fasthttp.DoTimeout(req, resp, *pimTimeout); err != nil {
+	if err := uidMapClient.DoTimeout(req, resp, *pimTimeout); err != nil {
 		ctx.Error(fmt.Sprintf("failed to send request to UID Mapper: %v", err), fasthttp.StatusInternalServerError)
 		return
 	}
 
 	if resp.StatusCode() != fasthttp.StatusNoContent {
 		ctx.Error(fmt.Sprintf("UID Mapper returned unexpected status %d: %s", resp.StatusCode(), resp.Body()), fasthttp.StatusInternalServerError)
+		return
+	}
+
+	if *experimentalReturnAccepted && rand.IntN(2) == 0 {
+		ctx.SetStatusCode(fasthttp.StatusAccepted)
 		return
 	}
 

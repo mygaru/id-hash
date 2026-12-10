@@ -70,6 +70,7 @@ You must provide a single HTTP endpoint:
 | Code                      | Description                                                                                                                   | Response Body       |
 |---------------------------|-------------------------------------------------------------------------------------------------------------------------------|---------------------|
 | 204 No Content            | Return if batch was successfully forwarded to UID Mapper.                                                                     | None.               |
+| 202 Accepted              | Optional. Return if the batch is still being processed and the DCR Client should repeat the request (without data) later. See [Long-Running Processing](#long-running-processing-http-202). | None.               |
 | 500 Internal Server Error | Return if the mapping process failed <br/> OR <br/> UID Mapper returned non-204 code.                                         | Error (plain text). |
 | 403 Forbidden             | Return if the X-ClientID header does NOT match the PartnerID in the batch<br/> OR<br/> the request came from unauthorized IP. | None.               |
 | 400 Bad Request           | Return if parsing the JSON body failed.                                                                                       | Error (plain text). |
@@ -159,6 +160,28 @@ Content-Length: 225
    - If UID Mapper returns 204, all is OK, you can return 204.
    - If UID Mapper returns anything else, return 500 with a text describing the error.
 
+### Long-Running Processing (HTTP 202)
+
+A custom ID HASH implementation (for example, one built by a Telco) may run many custom checks, and these can take
+more than 30 seconds. In the TCP world, 30 seconds is a common idle timeout, so firewalls, conntrackers and other
+intermediate appliances may drop a connection that stays silent longer than that, and the request fails.
+
+To prevent this, ID HASH can return **`202 Accepted`** instead of waiting for processing to finish. This tells the
+DCR Client to repeat the request **without data** to get the result once ID HASH has finished processing:
+
+1. The DCR Client sends the batch as usual (`POST /pim` with `data`).
+2. ID HASH starts processing it and returns `202 Accepted` right away (empty body).
+3. The DCR Client repeats the request for the same batch, this time without data.
+4. While processing is still running, ID HASH keeps returning `202 Accepted`.
+5. When processing has finished, ID HASH returns the final result: `204 No Content` on success, or the
+   corresponding error code (see [Expected responses](#endpoints)).
+
+Returning `202` is optional. An implementation that always finishes well within the idle timeout can just return the final result directly.
+
+The example implementation has a testing flag, `pimRandomAccepted` (default `false`). When it is enabled, ID HASH returns
+`202` instead of `204` for about 50% of successful requests. It does not run processing in the background. It only lets
+you check that the DCR Client handles `202` and retries correctly.
+
 ## Configuration
 
 ### Access to ID HASH (important)
@@ -180,4 +203,6 @@ httpAuthAllowedRemoteIPs    = 127.0.0.1
 # the address of your UID Mapper component instance
 uidMapAddr = http://your.uidmap.instance
 pimTimeout = 5m
+# testing only: randomly return 202 instead of 204 for ~50% of successful requests
+# pimRandomAccepted = false
 ```
